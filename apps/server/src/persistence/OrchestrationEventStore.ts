@@ -257,21 +257,20 @@ const decodeV2EventJsonFast = (
 
 // The event JSON codec already validated the event; decoding it again is the hot cost in replay
 // and append.
-const decodeV2StoredEventHeader = Schema.decodeUnknownEffect(
-  OrchestrationV2StoredEvent.mapFields(({ event: _event, ...fields }) => fields),
+const V2StoredEventHeaderSchema = OrchestrationV2StoredEvent.mapFields(
+  ({ event: _event, ...fields }) => fields,
 );
+const decodeV2StoredEventHeader = Schema.decodeUnknownEffect(V2StoredEventHeaderSchema);
+const isV2StoredEventSequence = Schema.is(V2StoredEventHeaderSchema.fields.sequence);
+const isV2StoredEventCommandId = Schema.is(V2StoredEventHeaderSchema.fields.commandId);
 const decodeV2StoredEventHeaderFast = (
   sequence: unknown,
   commandId: unknown,
-): { readonly sequence: number; readonly commandId: CommandId | null } | undefined => {
-  if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence < 0) {
-    return undefined;
-  }
-  if (commandId === null) {
-    return { sequence, commandId: null };
-  }
-  if (typeof commandId === "string" && commandId.length > 0 && commandId.trim() === commandId) {
-    return { sequence, commandId: commandId as CommandId };
+): typeof V2StoredEventHeaderSchema.Type | undefined => {
+  if (!isV2StoredEventSequence(sequence)) return undefined;
+  if (commandId === null) return { sequence, commandId: null };
+  if (isV2StoredEventCommandId(commandId) && commandId.trim() === commandId) {
+    return { sequence, commandId };
   }
   return undefined;
 };

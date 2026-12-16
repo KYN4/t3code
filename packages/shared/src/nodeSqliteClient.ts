@@ -170,9 +170,9 @@ const bindingSize = (value: unknown): number => {
 };
 
 const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
-  const length = params.length;
-  if (length === 0) return false;
   try {
+    const length = params.length;
+    if (length === 0) return false;
     let size = 0;
     for (let i = 0; i < length; i++) {
       const param = params[i];
@@ -675,7 +675,7 @@ const failedWith = (
 // Read-transaction cleanup succeeds after worker exit because it can no longer change anything.
 const endsTransactionSql = (sql: string, readOnly: boolean): boolean => {
   const c = sql.charCodeAt(0);
-  if (c !== 82 && c !== 114 && c !== 67 && c !== 99 && c > 32) return false;
+  if (c > 32 && c < 128 && c !== 82 && c !== 114 && c !== 67 && c !== 99) return false;
   return readOnly ? /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test(sql) : /^\s*ROLLBACK\b/i.test(sql);
 };
 
@@ -733,6 +733,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
     let nextSlot = 0;
     let lastSql: string | undefined;
     let lastSlot = -1;
+    let posting = false;
 
     let announce: (startup: WorkerStartup) => void = () => {};
     const started = new Promise<WorkerStartup>((resolve) => {
@@ -869,12 +870,13 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
           };
           pending.set(id, entry);
           if (pending.size === 1) worker.ref();
+          const reentrant = posting;
           let stmtId = -1;
           let sendSql: string | undefined;
-          let undoSql: string | undefined;
-          let undoEvicted: string | undefined;
-          let undoSlot = -1;
-          if (allowCache && !hasLargeBinding(params)) {
+          let commitSql: string | undefined;
+          let commitEvicted: string | undefined;
+          let commitAlloc: 0 | 1 | 2 = 0;
+          if (!reentrant && allowCache && !hasLargeBinding(params)) {
             if (sql === lastSql) {
               stmtId = lastSlot;
             } else {
@@ -887,21 +889,18 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
                 stmtId = existing;
               } else {
                 if (freeSlots.length > 0) {
-                  stmtId = freeSlots.pop()!;
+                  stmtId = freeSlots[freeSlots.length - 1]!;
+                  commitAlloc = 1;
                 } else if (nextSlot < PREPARE_CACHE_SIZE) {
-                  stmtId = nextSlot++;
+                  stmtId = nextSlot;
+                  commitAlloc = 2;
                 } else {
                   const oldest = slotBySql.entries().next().value!;
-                  undoEvicted = oldest[0];
+                  commitEvicted = oldest[0];
                   stmtId = oldest[1];
-                  slotBySql.delete(undoEvicted);
                 }
-                slotBySql.set(sql, stmtId);
-                lastSql = sql;
-                lastSlot = stmtId;
                 sendSql = sql;
-                undoSql = sql;
-                undoSlot = stmtId;
+                commitSql = sql;
               }
             }
           } else {
@@ -921,27 +920,29 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
               : cancelBuf === undefined
                 ? { id, stmtId, sql: sendSql, params, flags, savepoints, cancelSlot }
                 : { id, stmtId, sql: sendSql, params, flags, savepoints, cancelSlot, cancelBuf };
+          if (!reentrant) posting = true;
           try {
-            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-            worker.postMessage(message);
+            worker.postMessage(message, undefined);
           } catch (error) {
             pending.delete(id);
             entry.settled = true;
             if (cancelSlot >= 0) freeCancelSlots.push(cancelSlot);
-            if (undoSql !== undefined) {
-              slotBySql.delete(undoSql);
-              if (undoEvicted !== undefined) {
-                slotBySql.set(undoEvicted, undoSlot);
-              } else {
-                freeSlots.push(undoSlot);
-              }
-              if (lastSql === undoSql) {
-                lastSql = undefined;
-                lastSlot = -1;
-              }
-            }
             if (pending.size === 0) worker.unref();
             throw error;
+          } finally {
+            if (!reentrant) posting = false;
+          }
+          if (commitSql !== undefined) {
+            if (commitAlloc === 1) {
+              freeSlots.pop();
+            } else if (commitAlloc === 2) {
+              nextSlot++;
+            } else if (commitEvicted !== undefined) {
+              slotBySql.delete(commitEvicted);
+            }
+            slotBySql.set(commitSql, stmtId);
+            lastSql = commitSql;
+            lastSlot = stmtId;
           }
           // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
           pendingSavepoints.length = 0;
@@ -978,6 +979,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
           };
           pending.set(id, entry);
           if (pending.size === 1) worker.ref();
+          const reentrant = posting;
           const batch = new Array<WorkerStatement>(statements.length);
           let undo:
             | Array<{
@@ -988,7 +990,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             | undefined;
           for (let i = 0; i < statements.length; i++) {
             const item = statements[i]!;
-            if (!item.cached) {
+            if (reentrant || !item.cached) {
               batch[i] = { stmtId: -1, sql: item.sql, params: item.params };
               continue;
             }
@@ -1026,6 +1028,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
           const flags = safeIntegers ? FLAG_SAFE_INTEGERS : 0;
           const savepoints =
             pendingSavepoints.length === 0 ? EMPTY_SAVEPOINTS : pendingSavepoints.slice();
+          if (!reentrant) posting = true;
           try {
             worker.postMessage({ id, batch, atomic, flags, savepoints, cancelSlot: -1 }, undefined);
           } catch (error) {
@@ -1046,6 +1049,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             }
             if (pending.size === 0) worker.unref();
             throw error;
+          } finally {
+            if (!reentrant) posting = false;
           }
           // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
           pendingSavepoints.length = 0;
