@@ -433,10 +433,16 @@ const migrationEntries = [
   ],
   [146, "EffectOutboxPruneIndex", () => import("./Migrations/146_EffectOutboxPruneIndex.ts")],
   [147, "WorkflowStepThreadIndex", () => import("./Migrations/147_WorkflowStepThreadIndex.ts")],
+  [148, "HomeWidgets", () => import("./Migrations/148_HomeWidgets.ts")],
   [
-    148,
+    149,
+    "HomeWidgetInlineWorkOutput",
+    () => import("./Migrations/149_HomeWidgetInlineWorkOutput.ts"),
+  ],
+  [
+    150,
     "ColumnarTurnItemIndexesAndScopedFtsTriggers",
-    () => import("./Migrations/148_ColumnarTurnItemIndexesAndScopedFtsTriggers.ts"),
+    () => import("./Migrations/150_ColumnarTurnItemIndexesAndScopedFtsTriggers.ts"),
   ],
 ] as const;
 
@@ -445,7 +451,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Each of these scans or rewrites every turn item, event, or message: 139 took 38s on a 10 GB
 // database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
-  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 148,
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149, 150,
 ]);
 
 const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
