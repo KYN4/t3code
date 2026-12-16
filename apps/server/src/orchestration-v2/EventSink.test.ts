@@ -649,15 +649,11 @@ describe("EventSinkV2 batching and isolation", () => {
               .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
                 const [message] = args as [
                   {
-                    readonly flags?: number;
+                    readonly atomic?: boolean;
                     readonly batch?: ReadonlyArray<{ readonly params: unknown[] }>;
                   },
                 ];
-                if (
-                  typeof message?.flags === "number" &&
-                  (message.flags & 8) !== 0 &&
-                  message.batch
-                ) {
+                if (message?.atomic === true && message.batch) {
                   atomicBatches.push(new Set(message.batch.flatMap((stmt) => stmt.params)));
                 }
                 return originalPostMessage.apply(this, args);
@@ -1041,7 +1037,7 @@ describe("EventSinkV2 batching and isolation", () => {
               .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
                 const [message] = args as [
                   {
-                    readonly flags?: number;
+                    readonly atomic?: boolean;
                     readonly stmtId?: number;
                     readonly sql?: string;
                     readonly batch?: ReadonlyArray<unknown>;
@@ -1049,7 +1045,7 @@ describe("EventSinkV2 batching and isolation", () => {
                 ];
                 if (message && ("stmtId" in message || "sql" in message || "batch" in message)) {
                   writerBatches.push({
-                    atomic: typeof message.flags === "number" && (message.flags & 8) !== 0,
+                    atomic: message.atomic === true,
                     size: message.batch ? message.batch.length : 1,
                   });
                 }
@@ -1293,7 +1289,7 @@ describe("EventSinkV2 batching and isolation", () => {
               .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
                 const [message] = args as [
                   {
-                    readonly flags?: number;
+                    readonly atomic?: boolean;
                     readonly stmtId?: number;
                     readonly sql?: string;
                     readonly batch?: ReadonlyArray<unknown>;
@@ -1301,7 +1297,7 @@ describe("EventSinkV2 batching and isolation", () => {
                 ];
                 if (message && ("stmtId" in message || "sql" in message || "batch" in message)) {
                   writerBatches.push({
-                    atomic: typeof message.flags === "number" && (message.flags & 8) !== 0,
+                    atomic: message.atomic === true,
                     size: message.batch ? message.batch.length : 1,
                   });
                 }
