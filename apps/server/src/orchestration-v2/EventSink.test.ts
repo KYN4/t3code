@@ -649,15 +649,11 @@ describe("EventSinkV2 batching and isolation", () => {
               .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
                 const [message] = args as [
                   {
-                    readonly flags?: number;
+                    readonly atomic?: boolean;
                     readonly batch?: ReadonlyArray<{ readonly params: unknown[] }>;
                   },
                 ];
-                if (
-                  typeof message?.flags === "number" &&
-                  (message.flags & 8) !== 0 &&
-                  message.batch
-                ) {
+                if (message?.atomic === true && message.batch) {
                   atomicBatches.push(new Set(message.batch.flatMap((stmt) => stmt.params)));
                 }
                 return originalPostMessage.apply(this, args);
@@ -1041,7 +1037,7 @@ describe("EventSinkV2 batching and isolation", () => {
               .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
                 const [message] = args as [
                   {
-                    readonly flags?: number;
+                    readonly atomic?: boolean;
                     readonly stmtId?: number;
                     readonly sql?: string;
                     readonly batch?: ReadonlyArray<unknown>;
@@ -1049,7 +1045,7 @@ describe("EventSinkV2 batching and isolation", () => {
                 ];
                 if (message && ("stmtId" in message || "sql" in message || "batch" in message)) {
                   writerBatches.push({
-                    atomic: typeof message.flags === "number" && (message.flags & 8) !== 0,
+                    atomic: message.atomic === true,
                     size: message.batch ? message.batch.length : 1,
                   });
                 }
@@ -1293,7 +1289,7 @@ describe("EventSinkV2 batching and isolation", () => {
               .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
                 const [message] = args as [
                   {
-                    readonly flags?: number;
+                    readonly atomic?: boolean;
                     readonly stmtId?: number;
                     readonly sql?: string;
                     readonly batch?: ReadonlyArray<unknown>;
@@ -1301,7 +1297,7 @@ describe("EventSinkV2 batching and isolation", () => {
                 ];
                 if (message && ("stmtId" in message || "sql" in message || "batch" in message)) {
                   writerBatches.push({
-                    atomic: typeof message.flags === "number" && (message.flags & 8) !== 0,
+                    atomic: message.atomic === true,
                     size: message.batch ? message.batch.length : 1,
                   });
                 }
@@ -1322,6 +1318,7 @@ describe("EventSinkV2 batching and isolation", () => {
         ).pipe(Layer.provideMerge(database));
 
         yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
           const sink = yield* EventSink.EventSinkV2;
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
@@ -1763,6 +1760,73 @@ describe("EventSinkV2 batching and isolation", () => {
           assert.lengthOf(
             (yield* projections.getThreadRecords(tRebaseAfter, ["messages"])).messages,
             1,
+          );
+
+          // 6. When the final unit in a mixed batch materializes and fails (with no trailing unit),
+          // prior committed events still publish, advance projection metadata, and keep timestamps.
+          const rebaseTailPriorAt = DateTime.add(now, { minutes: 12 });
+          const tailHighWater = yield* sink.latestSequence();
+          const tailLiveStream = yield* sink
+            .stream({ afterSequence: tailHighWater })
+            .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
+          const tailExits = yield* runProviderBatch([
+            {
+              events: [msgEvent(tRebasePrior, "msg:rebase-tail-prior", rebaseTailPriorAt)],
+              handle: (raw) => writeMsg(raw, "rebase:tail-prior", rebaseTailPriorAt),
+            },
+            {
+              events: [msgEvent(tRebaseFail, "msg:rebase-tail-fail")],
+              handle: (raw) =>
+                raw.type === "message.updated"
+                  ? Effect.gen(function* () {
+                      yield* writeMsg(
+                        raw,
+                        "rebase:tail-fail-staged",
+                        DateTime.add(now, { minutes: 13 }),
+                      );
+                      yield* sink.write({
+                        onlyIf: Effect.succeed(true),
+                        events: [
+                          nodeUpdatedEvent(
+                            "rebase:tail-fail-mat",
+                            makeNode(tRebaseFail, NodeId.make("node:rebase-tail-fail"), now),
+                            now,
+                          ),
+                        ],
+                      });
+                      return yield* Effect.fail("injected-final-unit-failure");
+                    })
+                  : Effect.void,
+            },
+          ]);
+          assert.isTrue(Exit.isSuccess(tailExits[0]!));
+          assert.isTrue(Exit.isFailure(tailExits[1]!));
+          const tailPublished = Array.from(yield* Fiber.join(tailLiveStream));
+          assert.deepEqual(
+            tailPublished.map((stored) => stored.event.id),
+            [EventId.make("rebase:tail-prior")],
+          );
+          const [metaRow] = yield* sql<{ readonly last_sequence: number }>`
+            SELECT last_sequence
+            FROM orchestration_v2_projection_metadata
+            WHERE projection_name = 'thread-projections'
+          `;
+          assert.strictEqual(metaRow?.last_sequence, tailPublished[0]!.sequence);
+          assert.strictEqual(
+            DateTime.toEpochMillis((yield* projections.getThread(tRebasePrior)).updatedAt),
+            DateTime.toEpochMillis(rebaseTailPriorAt),
+          );
+          assert.lengthOf(
+            (yield* projections.getThreadRecords(tRebasePrior, ["messages"])).messages,
+            2,
+          );
+          assert.lengthOf(
+            (yield* projections.getThreadRecords(tRebaseFail, ["messages"])).messages,
+            0,
+          );
+          assert.strictEqual(
+            DateTime.toEpochMillis((yield* projections.getThread(tRebaseFail)).updatedAt),
+            DateTime.toEpochMillis(now),
           );
         }).pipe(
           Effect.provide(EventSink.layer.pipe(Layer.provideMerge(stores))),

@@ -1701,20 +1701,25 @@ const layerBase: Layer.Layer<
                             Effect.gen(function* () {
                               priorRebuiltTouches = true;
                               const committed: Array<OrchestrationV2StoredEvent> = [];
-                              const failedStreams = new Set<object>();
+                              const failedStreams = new Map<
+                                object,
+                                Cause.Cause<ProviderCommitBatch.CommitBatchError>
+                              >();
                               batch.projection.threadTouches.clear();
                               for (const group of groups) {
                                 const groupEventCount = group.writes.filter(
                                   (entry) => entry.kind === "event",
                                 ).length;
-                                if (
-                                  group.unit !== undefined &&
-                                  failedStreams.has(group.unit.streamOwner)
-                                ) {
+                                const priorFailure =
+                                  group.unit !== undefined
+                                    ? failedStreams.get(group.unit.streamOwner)
+                                    : undefined;
+                                if (priorFailure !== undefined) {
                                   batch.writeCount -= groupEventCount;
                                   batch.eventCount -= groupEventCount;
                                   priorFailedWrites += groupEventCount;
                                   priorFailedEvents += groupEventCount;
+                                  group.unit!.onDeferredFailure(priorFailure);
                                   continue;
                                 }
                                 const exit = yield* tx
@@ -1742,17 +1747,16 @@ const layerBase: Layer.Layer<
                                   priorFailedWrites += groupEventCount;
                                   priorFailedEvents += groupEventCount;
                                   if (group.unit !== undefined) {
-                                    failedStreams.add(group.unit.streamOwner);
-                                    group.unit.onDeferredFailure(
-                                      Cause.fail(
-                                        new ProviderCommitBatch.CommitBatchError({
-                                          cause: new EventSinkWriteError({
-                                            eventCount: groupEventCount,
-                                            cause: Cause.squash(exit.cause),
-                                          }),
+                                    const failureCause = Cause.fail(
+                                      new ProviderCommitBatch.CommitBatchError({
+                                        cause: new EventSinkWriteError({
+                                          eventCount: groupEventCount,
+                                          cause: Cause.squash(exit.cause),
                                         }),
-                                      ),
+                                      }),
                                     );
+                                    failedStreams.set(group.unit.streamOwner, failureCause);
+                                    group.unit.onDeferredFailure(failureCause);
                                   }
                                 }
                               }
@@ -1864,14 +1868,22 @@ const layerBase: Layer.Layer<
                   () =>
                     Effect.gen(function* () {
                       const succeeded: Array<OrchestrationV2StoredEvent> = [];
-                      const failedStreams = new Set<object>();
+                      const failedStreams = new Map<
+                        object,
+                        Cause.Cause<ProviderCommitBatch.CommitBatchError>
+                      >();
                       for (const group of groups) {
                         const groupEventCount = group.writes.filter(
                           (entry) => entry.kind === "event",
                         ).length;
-                        if (group.unit !== undefined && failedStreams.has(group.unit.streamOwner)) {
+                        const priorFailure =
+                          group.unit !== undefined
+                            ? failedStreams.get(group.unit.streamOwner)
+                            : undefined;
+                        if (priorFailure !== undefined) {
                           batch.writeCount -= groupEventCount;
                           batch.eventCount -= groupEventCount;
+                          group.unit!.onDeferredFailure(priorFailure);
                           continue;
                         }
                         const exit = yield* runAtomic(group.writes).pipe(Effect.exit);
@@ -1881,17 +1893,16 @@ const layerBase: Layer.Layer<
                           batch.writeCount -= groupEventCount;
                           batch.eventCount -= groupEventCount;
                           if (group.unit !== undefined) {
-                            failedStreams.add(group.unit.streamOwner);
-                            group.unit.onDeferredFailure(
-                              Cause.fail(
-                                new ProviderCommitBatch.CommitBatchError({
-                                  cause: new EventSinkWriteError({
-                                    eventCount: groupEventCount,
-                                    cause: Cause.squash(exit.cause),
-                                  }),
+                            const failureCause = Cause.fail(
+                              new ProviderCommitBatch.CommitBatchError({
+                                cause: new EventSinkWriteError({
+                                  eventCount: groupEventCount,
+                                  cause: Cause.squash(exit.cause),
                                 }),
-                              ),
+                              }),
                             );
+                            failedStreams.set(group.unit.streamOwner, failureCause);
+                            group.unit.onDeferredFailure(failureCause);
                           }
                         }
                       }
