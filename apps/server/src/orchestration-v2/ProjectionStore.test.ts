@@ -16840,6 +16840,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const sql = yield* SqlClient.SqlClient;
         const createdAt = DateTime.makeUnsafe("2026-12-15T10:00:00.000Z");
         const touchedAt = DateTime.makeUnsafe("2026-12-15T11:30:00.000Z");
+        const unarchivedAt = DateTime.makeUnsafe("2026-12-15T12:00:00.000Z");
         const threadId = ThreadId.make("thread:column-touch");
         const runId = RunId.make("run:column-touch");
         const nodeId = NodeId.make("node:column-touch");
@@ -16918,6 +16919,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         );
         assert.strictEqual(
           DateTime.formatIso(
+            (yield* store.getShellSnapshot({ threadIds: [threadId] })).threads[0]!.updatedAt,
+          ),
+          DateTime.formatIso(touchedAt),
+        );
+        assert.strictEqual(
+          DateTime.formatIso(
             (yield* store.getRuntimeRecoveryProjection(threadId)).thread.updatedAt,
           ),
           DateTime.formatIso(touchedAt),
@@ -16926,6 +16933,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           DateTime.formatIso(
             (yield* store.getPullRequestSnapshot({ threadId })).threads[0]!.updatedAt,
           ),
+          DateTime.formatIso(touchedAt),
+        );
+        assert.strictEqual(
+          DateTime.formatIso((yield* store.getSettlementCandidates(threadId))[0]!.updatedAt),
           DateTime.formatIso(touchedAt),
         );
 
@@ -16956,6 +16967,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.lengthOf(
           yield* sql`SELECT rowid FROM orchestration_v2_message_search WHERE text MATCH 'quizzicalcolumnarsearchterm'`,
           0,
+        );
+        yield* store.apply({
+          id: EventId.make("event:column-touch:unarchive"),
+          type: "thread.unarchived",
+          threadId,
+          occurredAt: unarchivedAt,
+          payload: { ...thread, archivedAt: null, updatedAt: unarchivedAt },
+        });
+        assert.lengthOf(
+          yield* sql`SELECT rowid FROM orchestration_v2_message_search WHERE text MATCH 'quizzicalcolumnarsearchterm'`,
+          1,
         );
       }),
   );

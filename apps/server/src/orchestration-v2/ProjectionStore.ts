@@ -1907,7 +1907,6 @@ const decodePullRequestThreadRow = (row: ThreadPayloadRow) =>
   decodePullRequestThread(row.payload_json).pipe(
     Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
   );
-
 const decodeRunPayload = makeJsonRowDecoder(OrchestrationV2RunJsonSchema);
 const decodeRunAttemptPayload = makeJsonRowDecoder(OrchestrationV2RunAttemptJsonSchema);
 const decodeNodePayload = makeJsonRowDecoder(OrchestrationV2ExecutionNodeJsonSchema);
@@ -4672,7 +4671,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   CASE WHEN item.type = 'assistant_message' THEN json_extract(item.payload_json, '$.streaming') END AS assistant_streaming,
                   ${assistantHasAttachmentsSql(sql`item`)} AS assistant_has_attachments,
                   ${isWorkflowSubagentSql(sql`item`)} AS is_workflow_subagent,
-                  -- Migration 148's fold index covers tool_name and is_workspace_prep directly.
+                  -- Migration 150's fold index covers tool_name and is_workspace_prep directly.
                   item.tool_name AS tool_name,
                   CASE WHEN item.type = 'user_input_request' AND json_type(item.payload_json, '$.questionAnswer') IS NOT NULL THEN 1 ELSE 0 END AS has_question_answer,
                   item.is_workspace_prep AS is_workspace_preparation
@@ -6400,7 +6399,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (filter.messageRoles.includes("user") && filter.messageRoles.includes("assistant")))
               ? undefined
               : messages.map((message) => message.id);
-          // Migration 148 indexes (thread_id, message_id, ordinal) for message items.
+          // Migration 150 indexes (thread_id, message_id, ordinal) for message items.
           const rows = yield* sql<{ message_id: string; ordinal: number }>`
             SELECT message_id, MIN(ordinal) AS ordinal
             FROM orchestration_v2_projection_turn_items
